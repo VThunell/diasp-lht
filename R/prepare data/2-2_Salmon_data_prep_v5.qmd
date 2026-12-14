@@ -26,7 +26,7 @@ execute:
 #| warning: false
 
 # Load libraries, install if needed
-pkgs <- c("tidyverse", "tidylog", "devtools","viridis","patchwork", "sdmTMB", "stringi","readxl","broom") 
+pkgs <- c("tidyverse", "tidylog", "devtools","viridis","patchwork", "sdmTMB", "stringi","readxl","broom","viridis","arrow","sf")
 
 if(length(setdiff(pkgs,rownames(installed.packages()))) > 0){
   
@@ -127,7 +127,7 @@ se.pl <- list(
   map(~ st_transform(.x, crs = 4326)) %>% 
   bind_rows()
 
-# Update se data with neew lat/lons
+# Update se data with new lat/lons
 se.sallaa <- se.pl %>%
   mutate(lon = st_coordinates(.)[,2],
          lat = st_coordinates(.)[,1]) %>%
@@ -142,7 +142,6 @@ se.sallaa <- se.pl %>%
                      lon = 19.780140)) %>%
   rename(fisa_y_4326 = lat,
          fisa_x_4326 = lon)
-  
 
 plot_map_Nord +
   geom_sf(data = se.sallaa %>% 
@@ -298,10 +297,6 @@ sc.sallaa2 <- read_csv("/Users/vitl0001/Documents/Projects/DIASPARA/Incoming dat
          is_smo = NA,
          sex = NA)
 
-sc.sallaa %>%
-  distinct(region, river) %>%
-  summarise(n(), .by = region)
-
 ```
 
 ### 1b. Read Fecundity at length data
@@ -448,6 +443,90 @@ ie.salfec <- read_excel("/Users/vitl0001/Documents/Projects/DIASPARA/Incoming da
 # str(fi.salfec1)
 # str(fi.salfec2)
 # str(fr.salfec)
+```
+
+## 1b. Get habitat/environmental data 
+
+```{r}
+# catchment polygons
+ca <- open_dataset("/Users/vitl0001/Documents/Projects/DIASPARA/Habitat_db/catchments/", format = "parquet")
+
+ca_sf <- ca %>%
+  #slice_head(n = 10000) %>%
+  collect() %>%
+  mutate(geometry = st_as_sfc(shape, EWKB = TRUE, crs = 4326)) %>%
+  st_as_sf(sf_column_name = "geometry")
+
+# WGNAS referentials
+rn <- open_dataset("/Users/vitl0001/Documents/Projects/DIASPARA/Habitat_db/refnas/refnas_tr_area_are_polygon.parquet", format = "parquet")
+
+rn_df <- rn %>% collect()
+
+# NULL list elements in the polygons
+rn_df %>%
+  filter(map_lgl(geom_polygon, is.null))
+
+rn_sf <- rn_df %>%
+  filter(!map_lgl(geom_polygon, is.null)) %>%
+  mutate(geom = st_as_sfc(geom_polygon, EWKB = TRUE, crs = 4326)) %>%
+  st_as_sf(sf_column_name = "geom")
+
+# for scotland
+rn_sf %>% 
+  filter(are_lev_code %in% c("Assessment_unit"),
+         are_code %in% c("SC_WE","SC_EA")) %>%
+  ggplot() +
+  geom_sf() +
+  geom_point(data = sc.na.rivers %>%
+               add_utm_columns(ll_names = c("fisa_x_4326", "fisa_y_4326"), utm_crs = 4326),
+             aes(X*1000, Y*1000, color = are_code), size = 1, show.legend = TRUE) +
+  theme_sleek() 
+
+# Temperature gridded landsat 5 data
+library(tidync,tidyterra)
+dft <- tidync("/Users/vitl0001/Documents/Projects/DIASPARA/Incoming data/data_stream-moda.nc") %>%
+  hyper_tibble()
+
+dft_m <- dft %>%
+  select(-lblt) %>%
+  mutate(year = as.numeric(str_sub(valid_time,start = 1, end = 4))) %>%
+  mutate(across(c(longitude, latitude), ~ as.numeric(.))) %>%
+  summarise(mean_temp = mean(lmlt) -273.15, .by = c(longitude, latitude, year))
+
+dft_m %>%
+  filter(year %in% c(1975,1995,2015,2025)) %>%
+  ggplot() +
+  geom_raster(aes(x = longitude, y = latitude, fill = mean_temp)) +
+  facet_wrap(~year) +
+  theme_minimal() +
+  scale_fill_viridis_c()
+
+dft_rast <- dft_m %>%
+  pivot_wider(names_from = year, values_from = mean_temp) %>%
+  tidyterra::as_spatraster(crs = "EPSG:4326")
+
+# extract temperature to ca_sf fr
+ca_amtemp <- terra::extract(dft_rast, d_ca_sf, fun = mean, na.rm = TRUE, ID = TRUE)
+ca_amtemp <- ca_amtemp[complete.cases(ca_amtemp), ] %>%
+  left_join(d_ca_sf %>% mutate(ID = row_number()), by = "ID") %>%
+  st_as_sf()
+
+mb_amtemp <- ca_amtemp %>%
+  pivot_longer(
+    cols = matches("^\\d{4}$"), # columns that are exactly 4 digits
+    names_to = "year",
+    values_to = "temp"
+  ) %>%
+  group_by(main_bas, year) %>%
+  summarise(mb_temp = mean(temp), .groups = "drop")
+
+# plot temporal catchment temperature
+plot_map_Euro +
+  geom_sf(data = mb_amtemp %>% filter(year %in% c(1975,2025)),
+          aes(fill = mb_temp), color = NA) +
+    scale_fill_viridis_c(name = "Temp (°C)") +
+  facet_wrap(~year)
+
 ```
 
 ## 2. Spatial aggregations - Baltic Assessment and Atlantic Stock units and Regions
@@ -666,15 +745,6 @@ sc.na.rivers <- read_delim("/Users/vitl0001/Documents/Projects/DIASPARA/scot_riv
   rename(fisa_x_4326 = long,
          fisa_y_4326 = lat) 
 
-rn_sf %>% 
-  filter(are_lev_code %in% c("Assessment_unit"),
-         are_code %in% c("SC_WE","SC_EA")) %>%
-  ggplot() +
-  geom_sf() +
-  geom_point(data = sc.na.rivers %>%
-               add_utm_columns(ll_names = c("fisa_x_4326", "fisa_y_4326"), utm_crs = 4326),
-             aes(X*1000, Y*1000, color = are_code), size = 1, show.legend = TRUE) +
-  theme_sleek() 
 ```
 
 ## 3. Length at age 
@@ -931,7 +1001,6 @@ all.sallaa4 %>%
 
 ### 3d. Calculate continous age based on day of year integer
 
-To account for growth 
 ```{r}
 # what day of year are the fish that we have age for caught?
 all.sallaa4 %>%
@@ -964,8 +1033,6 @@ all.sallaa5 %>%
 
 
 ```
-
-
 
 ### 3e. Correct weights
 

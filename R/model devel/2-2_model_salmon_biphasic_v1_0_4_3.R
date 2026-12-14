@@ -103,18 +103,24 @@ biph1_0_4.code <- nimbleCode({
     length_mm[i] ~ dnorm(l_mu[growth_year[i], ind_id[i]], sd = sig_l)
     
     l_mu[1,i] <- lh_mu[su[i]] +
-      (1-step(1-(age[i]+0.001)))*((exp(par_f[su[i],1])/exp(par_f[su[i],2])) - lh_mu[su[i]])*(1 - exp(-exp(par_f[su[i],2]))) +
-      step(1-(age[i]+0.001))*((exp(par_f[su[i],1])/exp(par_f[su[i],2])) - lh_mu[su[i]])*(1 - exp(-exp(par_f[su[i],2])))*doy_dec[i]
+      (1-step(1-(age[i]+0.001)))*((o_f[i]/k_f[i]) - lh_mu[su[i]])*(1 - exp(-k_f[i])) +
+      step(1-(age[i]+0.001))*((o_f[i]/k_f[i]) - lh_mu[su[i]])*(1 - exp(-k_f[i]))*doy_dec[i]
     
     for(a in 2:(growth_year[i]+1)){
       l_mu[a,i] <- l_mu[(a-1),i] +
-        (1-step(a-(age[i]+0.001)))*(step(smo_age[i] - (a-0.999))*(( (exp(par_f[su[i],1])/exp(par_f[su[i],2])) - l_mu[(a-1),i])*(1 - exp(-exp(par_f[su[i],2])))) +
-                                      (1-step(smo_age[i] - (a-0.999)))*(((exp(par_m[su[i],1])/exp(par_m[su[i],2])) - l_mu[(a-1),i])*(1 - exp(-(exp(par_m[su[i],2])))))) +
+        (1-step(a-(age[i]+0.001)))*(step(smo_age[i] - (a-0.999))*(( (o_f[i]/k_f[i]) - l_mu[(a-1),i])*(1 - exp(-k_f[i]))) +
+                                      (1-step(smo_age[i] - (a-0.999)))*(((o_m[i]/k_m[i]) - l_mu[(a-1),i])*(1 - exp(-(k_m[i]))))) +
         
-        step(a-(age[i]+0.001))* (step(smo_age[i] - (a-0.999))*(( (exp(par_f[su[i],1])/exp(par_f[su[i],2])) - l_mu[(a-1),i])*(1 - exp(-exp(par_f[su[i],2]))))*doy_dec[i] +
-                                   (1-step(smo_age[i] - (a-0.999)))*(((exp(par_m[su[i],1])/exp(par_m[su[i],2])) - l_mu[(a-1),i])*(1 - exp(-(exp(par_m[su[i],2])))))*doy_dec[i]) 
+        step(a-(age[i]+0.001))* (step(smo_age[i] - (a-0.999))*(( (o_f[i]/k_f[i]) - l_mu[(a-1),i])*(1 - exp(-k_f[i])))*doy_dec[i] +
+                                   (1-step(smo_age[i] - (a-0.999)))*(((o_m[i]/k_m[i]) - l_mu[(a-1),i])*(1 - exp(-(k_m[i]))))*doy_dec[i])
       
     }
+      
+    o_f[i] <- exp(par_f[su[i],1])
+    k_f[i] <- exp(par_f[su[i],2]) #+ bT*temp[i]
+    o_m[i] <- exp(par_m[su[i],1])
+    k_m[i] <- exp(par_m[su[i],2])
+    
     # calculate Linf
     # Linf[su[i]] <- exp(par_m[su[i],1] - par_m[su[i],2])
   }

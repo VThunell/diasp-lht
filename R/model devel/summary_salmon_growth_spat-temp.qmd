@@ -56,7 +56,7 @@ home <- here::here()
 #| cache: false
 
 #sallaa <- readRDS(file = paste0(home,"/data/data-for-2-2/salmon-laa_2026-03-31.RData")) %>%
-sallaa <- readRDS(file = paste0(home,"/data/data-for-2-2/salmon-laa_2026-03-31.RData")) %>%
+sallaa <- readRDS(file = paste0(home,"/data/data-for-2-2/salmon-laa_2026-09-15.RData")) %>%
   drop_na(length_mm) %>%
   rename(year = fi_year,
          site = sai_location,
@@ -73,16 +73,15 @@ sallaa <- readRDS(file = paste0(home,"/data/data-for-2-2/salmon-laa_2026-03-31.R
   filter(!(age.type == "both" & juv.age == 0)) %>%
   mutate(hatch.year = year-tot.age) %>% # to filter data based o hatch year instead of year to predict growth pars before catch year
   filter(!is.na(juv.age), # removes age.type = "sea.only"
-         !is.na(year),
-         #hatch.year > 1997
-         hatch.year > 2006
-         ) 
+         !is.na(year)) 
 
+# select marine individuals
 set.seed(1)
 data.biph_m <- sallaa %>%
-  filter(age.type == "both") %>%
+  filter(age.type == "both",
+         hatch.year > 2005) %>%
   #filter(!age.type == "juve.only") %>% 
-  slice_sample(n = 30000) 
+  slice_sample(n = 50000) 
 
 data.biph <- sallaa %>%
   filter(age.type == "juve.only") %>% 
@@ -96,12 +95,23 @@ data.biph <- sallaa %>%
          sea.age = if_else(is.na(sea.age), 0, sea.age),
          growth.year = trunc(tot.age.dec)+1, # + 1 to index age 0 individuals
          hatch.year = year-tot.age,
-         hatch.year.f = as.numeric(factor(hatch.year, levels = sort(unique(hatch.year)), labels = seq_along(sort(unique(hatch.year))))),
          year.f = as.integer(factor(year)),
          sex = as.integer(factor(sex)),
-         su = as.integer(factor(spat.unit))) %>%
+         su = as.integer(factor(spat.unit)),
+         basin = if_else(str_detect(spat.unit, "AU"),"BS","NA"),
+         bs = as.integer(factor(basin))) %>%
   #filter(!(is.na(smo.age))) %>%
   mutate(ind.id = row_number()) 
+
+# get unique hatch.year for marines
+marine_hy <- data.biph %>%
+  filter(age.type == "both") %>%
+  distinct(hatch.year) %>% pull()
+
+# set hatch year factor (freshwater not temporal, only marine inds are tracked)
+data.biph <- data.biph %>%
+  mutate(hatch.year.f = if_else(age.type == "both", as.numeric(factor(hatch.year, levels = sort(unique(marine_hy)), labels = seq_along(sort(unique(marine_hy))))),1))
+
 ```
 
 ### Plot length at age data
@@ -138,7 +148,6 @@ data.biph %>%
   geom_density(aes(x = juv.age, fill = factor(sex)),  alpha = 0.3) +
   facet_wrap(~spat.unit) +
   labs(x = "age at smoltification") 
-  xlim(-1, 5)
 
 # juvenile size at age
 data.biph %>%
@@ -170,6 +179,15 @@ data.biph %>%
   facet_wrap(~spat.unit) +
   scale_x_continuous(breaks = seq(0, 13, 1), limit = c(0,NA) ) +
   theme_minimal()
+
+data.biph %>%
+  filter(age.type == "both") %>%
+  mutate(ml = mean(length_mm), .by = c(year,tot.age,spat.unit)) %>%
+  ggplot(aes(hatch.year.f, ml, color = factor(spat.unit))) +
+  geom_line() +
+  facet_wrap(~tot.age, scales = "free") +
+  #scale_x_continuous(breaks = seq(0, 13, 1), limit = c(0,NA) ) +
+  theme_minimal()
 ```
 
 ## NLS for vbgf params
@@ -184,7 +202,7 @@ fit_vbgf <- function(df) {
 
 vbgf_fits <- data.biph %>%
   filter(age.type == "juve.only",
-         !spat.unit %in% c("Baltic-sea-AU1") # this wont converge
+         #!spat.unit %in% c("Baltic-sea-AU1") # this wont converge
          ) %>%
   select(spat.unit,juv.age,length_mm) %>%
   rename(age = juv.age) %>% 
@@ -228,47 +246,41 @@ vbgf_fits %>%
 
 ### Source models / Load samples
 ```{r}
-laa.samplesWAIC <- readRDS("/Users/vitl0001/gitProjects/diasp-lht/data/biph1_0_samples_2026-03-18.RData")
-# biph1_0.samples$WAIC # 312954.1 10/3
-# biph1_0.samples_test$WAIC # 312911.5 10/3
-#laa.samples$WAIC # 312954.1 10/3
-#laa.samples$WAIC # 675015.2 2/4
-laa.samplesWAIC$WAIC # 667375.3 14/4 , 676518.5 18/4
+laa.samplesWAIC <- readRDS("/Users/vitl0001/gitProjects/diasp-lht/data/biph1_1_5_samples_2026-09-18.RData")
 
+laa.samplesWAIC$WAIC
+biph.samples$WAIC
+# 1113947 4/9 26 less data
+# 1001235 16/9 more data
 laa.samples <- laa.samplesWAIC$samples %>%
   as_draws()
-
+biph.samples$WAIC
 laa.samples <- biph.samples$samples %>%
   as_draws()
+
+nsu = length(unique(data.biph$spat.unit))
+
 # # Or source model code and mcmc (load libs and data)
 # t <- Sys.time()
 # source(file = paste0(home,"/R/model devel/2-2_model_salmon_biphasic_v6.R"))
-# Sys.time() - t # approx 12 hours with 12 000 NUTS mcmc samples
-
-# laa.samples %>%
-#   spread_draws(par_f[su,par], par_m[su,par], sep = ",") %>%
-#   filter(par == 2) %>%
-#   # mutate(par_f = exp(par_f),
-#   #        par_m = exp(par_m)) %>%
-#   ggplot(aes(par_f, par_m, color = su, group = su)) +
-#   geom_point() +
-#   geom_smooth(method = lm)
+# Sys.time() - t 
 ```
-# testing posterior package
 
 ### Traces, rhats and ees
 
 ```{r}
-node.sub <- subset_draws(as_draws(laa.samples), variable = "sig_l")
+variable.names(laa.samples) %>%
+  str_remove("\\[.*\\]") %>% unique()
+
+node.sub <- subset_draws(as_draws(laa.samples), variable = "cv_l")
 node.sub %>% mcmc_trace()
 node.sub %>% summarise_draws(c("mean","median","sd","rhat","ess_bulk","ess_tail"))
 
-node.sub <- subset_draws(as_draws(laa.samples), variable = c("l_mean_m_bs", "k_mean_m_bs"))
+node.sub <- subset_draws(as_draws(laa.samples), variable = c("o_mean_m_bs", "k_mean_m_bs"))
 node.sub %>% mcmc_trace()
 node.sub %>% summarise_draws(c("mean","median","sd","rhat","ess_bulk","ess_tail"))
 
 # su 1, 14 and 8 are odd (Adour, upper Normandy and Brittany)
-data.biph %>% distinct(spat.unit,su)
 node.sub <- subset_draws(as_draws(laa.samples), variable = "par_f")
 node.sub %>% mcmc_trace()
 node.sub %>% summarise_draws(c("mean","median","sd","rhat","ess_bulk","ess_tail")) %>%
@@ -277,7 +289,6 @@ node.sub %>% summarise_draws(c("mean","median","sd","rhat","ess_bulk","ess_tail"
 
 node.sub <- subset_draws(as_draws(laa.samples), variable = "par_m")
 node.sub[,sample(1:ncol(node.sub), 36)] %>% mcmc_trace()
-node.sub[] %>% mcmc_trace()
 node.sub %>% summarise_draws(c("mean","median","sd","rhat","ess_bulk","ess_tail")) %>% mutate(mean_n = exp(mean)) %>% arrange(-rhat)
 
 node.sub <- subset_draws(as_draws(laa.samples), variable = "par_sig_f")
@@ -289,31 +300,31 @@ node.sub %>% mcmc_trace()
 node.sub %>% summarise_draws(c("mean","median","sd","rhat","ess_bulk","ess_tail")) %>% mutate(mean_n = exp(mean))
 
 # su 14 and 8 are odd
-node.sub <- subset_draws(as_draws(laa.samples), variable = "lb_mu")
+node.sub <- subset_draws(as_draws(laa.samples), variable = "lh_mu")
 node.sub %>% mcmc_trace()
 node.sub %>% summarise_draws(c("mean","median","sd","rhat","ess_bulk","ess_tail")) %>% mutate(mean_n = exp(mean))
 
-node.sub <- subset_draws(as_draws(laa.samples), variable = "R")
+node.sub <- subset_draws(as_draws(laa.samples), variable = c("corY_f","corY"))
 node.sub[,sample(1:ncol(node.sub), 36)] %>% mcmc_trace()
-node.sub %>% summarise_draws(c("mean","median","sd","rhat","ess_bulk","ess_tail")) %>% mutate(mean_n = exp(mean))
+node.sub %>% summarise_draws(c("mean","median","sd","rhat","ess_bulk","ess_tail")) 
 
 node.sub <- subset_draws(as_draws(laa.samples), variable = "par_f")
 node.sub2 <- subset_draws(as_draws(laa.samples), variable = "par_sig_f")
-plot(node.sub2[,1],node.sub2[,1])
+#plot(node.sub2[,1],node.sub2[,1])
 ```
-# Density of pars
+### Density of pars
 ```{r}
-node.sub <- subset_draws(as_draws(laa.samples), variable = c("l_mean_m_bs", "k_mean_m_bs"))
+node.sub <- subset_draws(as_draws(laa.samples), variable = c("o_mean_m_bs", "k_mean_m_bs"))
 node.sub %>%
-  gather_draws(l_mean_m_bs[bs], k_mean_m_bs[bs]) %>%
+  gather_draws(o_mean_m_bs[bs], k_mean_m_bs[bs]) %>%
   left_join(data.biph %>% distinct(bs, basin)) %>%
   ggplot() +
   geom_density(aes(.value, color = factor(basin))) +
   facet_wrap(~.variable, scales = "free_x")
 
-node.sub <- subset_draws(as_draws(laa.samples), variable = c("lb_mu"))
+node.sub <- subset_draws(as_draws(laa.samples), variable = c("lh_mu"))
 node.sub %>%
-  gather_draws(lb_mu[su]) %>%
+  gather_draws(lh_mu[su]) %>%
   #median_qi()
   left_join(data.biph %>% distinct(su, spat.unit)) %>%
   ggplot() +
@@ -353,14 +364,14 @@ a<-node.sub %>%
   #group_by(par, su) %>%
   # median_qi() %>%
   # left_join(data.biph %>% distinct(su, spat.unit))
-  # ggplot() +
+  ggplot() +
   geom_density(aes(par_m, color = factor(yr)), show.legend = FALSE) + 
   facet_wrap(~factor(su), scales = "free", nrow = 2) 
 b <- node.sub %>%
   spread_draws(par_m[yr,supar], sep = ",") %>%
   mutate(par_m = par_m,
-         su = if_else(supar < ner, supar, supar - ner),
-         par = if_else(supar < ner, 1, 2)) %>%
+         su = if_else(supar < nsu, supar, supar - nsu),
+         par = if_else(supar < nsu, 1, 2)) %>%
   mutate(par_m = par_m) %>%
   filter(par == 2) %>%
   ggplot() +
@@ -420,6 +431,135 @@ node.sub[,sample(1:50000,10000)] %>%
   geom_density(aes(.value, color = spat.unit)) +
   facet_wrap(~spat.unit, scales = "free_x")
 
+node.sub <- subset_draws(as_draws(laa.samples), variable = c("corY_f"))
+node.sub[] %>%
+  gather_draws(corY_f[i]) %>%
+  ggplot() +
+  geom_density(aes(.value))
+
+```
+
+### Posterior predictive samples 
+
+https://r-nimble.org/examples/posterior_predictive.html
+
+```{r}
+
+nSamp <- nrow(laa.samples)
+## Ensure we have the nodes needed to simulate new datasets
+
+dataNodes <- biph.model$getNodeNames(dataOnly = TRUE)
+#%>% str_remove("\\[.*\\]") %>% unique()
+  
+parentNodes <- biph.model$getParents(dataNodes, stochOnly = TRUE) # %>% str_remove("\\[.*\\]") %>% unique()
+
+## Ensure we have both data nodes and deterministic intermediates (e.g., lifted nodes)
+simNodes <- biph.model$getDependencies(parentNodes, self = FALSE) %>% str_remove("\\[.*\\]") %>% unique()
+postNames <- colnames(laa.samples) %>%
+  str_remove("\\[.*\\]") %>% unique()
+#instructions says "it might be faster to use the variable names as the second argument to values() rather than the names of all the elements of the variables." ... "check that the ordering of variables in the ‘flattened’ values in samples is the same as the ordering of variables in the second argument to values so that the first line of the for loop assigns the values from samples correctly into the model." So I can remove the scalar node index
+colnames(laa.samples) %>% str_remove("\\[.*\\]") %>% unique() == postNames
+# use the buildMCMC object
+identical(colnames(laa.samples), biph.model$expandNodeNames(biph.mcmc$mvSamples$getVarNames()))
+colnames(laa.samples)[1:10]
+biph.model$expandNodeNames(biph.mcmc$mvSamples$getVarNames()) %>% str_remove("\\[.*\\]") %>% unique()
+colnames(laa.samples) %>% str_remove("\\[.*\\]") %>% unique()
+ppSamples <- matrix(0, nrow = dim(laa.samples)[1], ncol =
+          length(biph.c$expandNodeNames(dataNodes, returnScalarComponents = TRUE)))
+
+set.seed(1)
+system.time({
+for(i in seq_len(nSamp)) {
+#for(i in 1:2) {
+  values(biph.c, postNames) <- laa.samples[i,]
+  biph.c$simulate(simNodes, includeData = TRUE)
+  ppSamples[i, ] <- values(biph.c, dataNodes)
+}
+})
+
+# saveRDS(ppSamples, file = paste0(home,"/data/pp.biph1_1_5_samples_",Sys.Date(),".RData"))
+
+ppSamples<-readRDS(paste0(home,"/data/pp.biph1_1_5_samples_2026-11-05.RData"))
+
+which[dataNodes ]
+str_which(dataNodes,"length_mm")
+dataNodes[79997]
+colnames(ppSamples)
+length(colnames(parentNodes))
+
+laa.samples %>%
+  spread_draws(par_f[su,par], sep = ",") %>%
+  pivot_wider(id_cols = c(su, .draw), names_from = par, values_from = par_f) %>%
+  rename(o = `1`,
+         k = `2`) %>%
+  mutate(linf_l = o-k,
+         linf = exp(linf_l)) %>%
+  median_qi()
+  
+tmpb <- tmp %>%
+  select(su, par, lh_mu,par_f,par_m) %>%
+  pivot_wider(id_cols = c(su,lh_mu), names_from = par, values_from = c(par_f,par_m)) %>%
+  expand_grid(age = -1:10,smo_age = 1:5) %>% arrange(smo_age) %>%
+  mutate(length = NA,
+         j=age+1,
+         doy.dec = runif(1,0,1),
+         par_m_3 = exp(par_m_1-par_m_2),
+         par_f_3 = exp(par_f_1-par_f_2)) %>%
+  left_join(data.biph %>% distinct(su,spat.unit))
+left_join(data.biph %>% distinct(su,spat.unit))
+
+
+biph_step_st <- nimbleFunction(
+  run = function(l_prev = double(0), o_f = double(0), o_m = double(0), k_f = double(0), k_m = double(0), doy_dec = double(0), 
+                 j = integer(0), age = double(0), smo_age = double(0)) {
+
+    if(j > age) { # year of catch
+      if(j <= smo_age) {
+        return(l_prev + (o_f/k_f - l_prev)*(1 - exp(-k_f*doy_dec)))
+      } else {
+        return(l_prev + (o_m/k_f - l_prev)*(1 - exp(-k_m*doy_dec)))
+      }
+    } else { # full year
+      if(j <= smo_age) {
+        return(l_prev + (o_f/k_f - l_prev)*(1 - exp(-k_f)))
+      } else {
+        return(l_prev + (o_m/k_f - l_prev)*(1 - exp(-k_m)))
+      }
+    }
+    returnType(double(0))
+  }, buildDerivs = TRUE) # ignore indexes might fix som issues
+
+nage = length(unique(tmpb$age))
+nsa = length(unique(tmpb$smo_age))
+
+for(i in 1:nrow(tmpb)){
+  if(i %% nage == 1) {
+    tmpb$length[i] <- tmpb$lh_mu[i]
+   tmpb$length[i] <- biph_step(
+    l_prev  = tmpb$lh_mu[i],
+    o_f     = tmpb$par_f_[i],#exp(tmpb$par_f_1[i]),
+    par_f[su[i],1],
+    o_m     = tmpb$par_m_3[i],
+    k_f     = exp(tmpb$par_f_2[i]),
+    k_m     = exp(tmpb$par_m_2[i]),
+    doy_dec = 1,#tmpb$doy.dec[i],
+    j       = 1,
+    age     = tmpb$age[i],
+    smo_age = tmpb$smo_age[i])
+  } else {
+  tmpb$length[i] <- biph_step(
+    l_prev  = tmpb$length[i-1],
+    o_f     = tmpb$par_f_3[i],   #exp(tmpb$par_f_1[i]),
+    o_m     = tmpb$par_m_3[i],   
+    k_f     = exp(tmpb$par_f_2[i]),
+    k_m     = exp(tmpb$par_m_2[i]),
+    doy_dec = 1,#tmpb$doy.dec[i],
+    j       = tmpb$j[i],
+    age     = tmpb$age[i],
+    smo_age = tmpb$smo_age[i]) 
+  }
+  }
+
 ```
 
 ### Predicted / observed
@@ -466,38 +606,38 @@ tmp <- laa.samples %>%
 tmp %>%
   pivot_wider(id_cols = su, names_from = "par", values_from = "par_f") %>%
   left_join(data.biph %>% distinct(su,spat.unit)) %>%
-  rename(linf = "1",
+  rename(o = "1",
          k = "2") %>%
-  mutate(linf = round(exp(linf),1),
+  mutate(o = round(exp(o),3),
          k = round(exp(k),6)) %>%
-  expand_grid(age = 0:4) %>%
-  mutate(length = linf*(1 - exp(-k*age))) %>%
+  expand_grid(age = 0:5) %>%
+  mutate(length = (o/k)*(1 - exp(-k*age))) %>%
   ggplot() +
   geom_line(aes(x= age, y  = length)) +
-  geom_point(data = data.biph %>% filter(age.type == "juve.only"), aes(tot.age-1, length_mm, color = factor(su)), alpha = 0.1) +
+  geom_point(data = data.biph %>% filter(age.type == "juve.only"), aes(tot.age, length_mm, color = factor(su)), alpha = 0.1) +
   facet_wrap(~spat.unit)
 
 tmp_m <- laa.samples %>%
-  spread_draws(par_m[su,par], sep = ",") %>%
+  spread_draws(par_m[year,supar], sep = ",") %>%
   median_qi() 
   
-tmp_m %>% 
-  # mutate(su = if_else(par < 14, par, par-13),
-  #        par = if_else(par < 14, 1, 2)) %>%
-  pivot_wider(id_cols = su, names_from = "par", values_from = "par_m") %>%
+yearsub = 5
+tmp_m %>%
+  mutate(su = if_else(supar > 14, supar - 14, supar),
+         par = if_else(supar > 14, "k", "o")) %>%
+  pivot_wider(id_cols = c(year,su), names_from = "par", values_from = "par_m") %>%
   left_join(data.biph %>% distinct(su,spat.unit)) %>%
-  rename(linf = "1",
-           k = "2") %>%
-  mutate(linf = exp(linf),
-         k = exp(k)) %>%
-  #expand_grid(age = 2:8, cohort = seq(1,25, by=5)+1997) %>%
-  expand_grid(age = 2:8) %>%
+  mutate(o = round(exp(o),3),
+         k = round(exp(k),6)) %>%
+  expand_grid(age = 2:5) %>%
+  filter(year == yearsub) %>%
   #mutate(length = , .by = cohort ) %>%
-  mutate(length = linf*(1 - exp(-k*age))) %>%
+  #mutate(length = linf*(1 - exp(-k*age))) %>%
+  mutate(length = (o/k)*(1 - exp(-k*age))) %>%
   ggplot() +
-  geom_line(aes(x= age, y  = length)) +
-   geom_point(data = data.biph %>% filter(age.type == "both"), aes(tot.age-1, length_mm, color = factor(su)), alpha = 0.1) +
-  facet_wrap(~spat.unit)
+  geom_line(aes(x= age, y  = length, color = factor(year))) +
+   geom_point(data = data.biph %>% filter(age.type == "both", growth.year == yearsub), aes(tot.age-1, length_mm, color = factor(su)), alpha = 0.1) +
+  facet_wrap(~spat.unit, scales = "free_y")
     
          
 
@@ -570,12 +710,14 @@ tmpP <- tmpP %>%
   mutate(su = if_else(supar > 14, supar - 14, supar),
          par = if_else(supar > 14, "k", "linf")) %>%
   left_join(data.biph %>% distinct(su, spat.unit)) %>% 
-  mutate(year = year + 2006) 
+  mutate(year = year + 2005) 
 
 tmpP %>%
-  filter(year > 2010) %>%
+  #filter(year < 2025) %>%
   ungroup() %>%
-  filter(par == "k") %>%
+  filter(par == "k",
+         #exp(.value) < 2
+         ) %>%
   ggplot() +
   geom_boxplot(aes(x = year, y = exp(.value), group = year), color = "#00BFC4", outliers = FALSE) +
 #  geom_line(aes(y = exp(m_length), x = year), color = "#00BFC4", alpha = 0.4) +
@@ -583,6 +725,7 @@ tmpP %>%
   theme_minimal() +
   theme(axis.text.x = element_text(angle = 90,hjust = 1, size = rel(.75))) 
   ylim(0,2)
+  
   tmpP %>%
   filter(year > 2010) %>%
   ungroup() %>%
@@ -592,7 +735,7 @@ tmpP %>%
 #  geom_line(aes(y = exp(m_length), x = year), color = "#00BFC4", alpha = 0.4) +
   facet_wrap(~spat.unit, scales = "free") + 
   theme_minimal() +
-  theme(axis.text.x = element_text(angle = 90,hjust = 1, size = rel(.75))) +
+  theme(axis.text.x = element_text(angle = 90,hjust = 1, size = rel(.75))) 
     ylim(0,3000)
 
 ```
